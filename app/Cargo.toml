@@ -1,6 +1,6 @@
 [package]
 name = "video-slicer-app"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Desktop interface for video-slicer"
 license = "Apache-2.0"
@@ -11,6 +11,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+trash = "5"
+dunce = "1"
+dirs = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Video Slicer: make videos say anything, one word at a time</title>
+    <meta name="description" content="Re-cut talking videos so they speak a narration you write, word by word, with captions. Runs entirely in your browser: Whisper on WebGPU, Rust in WebAssembly." />
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:title" content="Video Slicer" />
+    <meta property="og:description" content="Make talking videos say anything you write, one word at a time." />
+    <meta property="og:image" content="/logo-512.png" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">
+        <img src="/logo.svg" alt="" width="36" height="36" />
+        <span><strong>Video Slicer</strong><small>Make videos say anything, one word at a time</small></span>
+      </a>
+      <nav>
+        <button class="tab active" data-view="videos">Videos <span class="count" id="video-count"></span></button>
+        <button class="tab" data-view="generate">Generate</button>
+        <button class="tab" data-view="results">Results <span class="count" id="run-count"></span></button>
+        <button class="tab" data-view="settings">Settings</button>
+      </nav>
+      <a class="gh" href="https://github.com/P-Hoep/video-slicer-public" target="_blank" rel="noopener">GitHub</a>
+    </header>
+
+    <main>
+      <section id="view-videos" class="view">
+        <div class="head">
+          <div>
+            <h1>Your videos</h1>
+            <p class="dim">Every word you write is cut from one of these. Videos stay on your device; nothing is uploaded.</p>
+          </div>
+          <div class="actions">
+            <button class="btn" id="transcribe-all">Transcribe all</button>
+            <label class="btn primary">Add videos<input type="file" id="file-input" accept="video/*" multiple hidden /></label>
+          </div>
+        </div>
+        <div class="notice" id="sample-notice">
+          <strong>Sample videos included.</strong> Four public-domain White House weekly addresses (two by Barack Obama,
+          two by Donald Trump, from Wikimedia Commons), already transcribed so you can try it right away. Anything made
+          from them is an obvious word-by-word re-cut: use it for parody, not to put words in anyone's mouth.
+          Remove any sample with its ✕ button.
+          <button class="link" id="restore-samples" hidden>Restore removed samples</button>
+        </div>
+        <div class="grid" id="videos"></div>
+        <div class="drop" id="drop">Drop videos anywhere to add them</div>
+      </section>
+
+      <section id="view-generate" class="view hidden">
+        <div class="two">
+          <div class="panel">
+            <h2>Narration</h2>
+            <textarea id="narration" spellcheck="false" placeholder="Type what the videos should say…"></textarea>
+            <div class="avail" id="avail"></div>
+            <p class="dim small">Words <span class="pill ok">found</span> are spoken in your videos, words in
+              <span class="pill warn">orange</span> can be built from sounds of other words, and words in
+              <span class="pill bad">red</span> are skipped. Punctuation and line breaks become short pauses.</p>
+          </div>
+          <div class="panel">
+            <h2>Options</h2>
+            <div class="opts">
+              <label>Cut style
+                <select id="opt-max-run">
+                  <option value="1">A cut on every word</option>
+                  <option value="2">Up to 2 words per cut</option>
+                  <option value="4">Up to 4 words per cut (smoother)</option>
+                </select>
+              </label>
+              <label>Variety <input type="range" id="opt-variety" min="0" max="1" step="0.1" value="0.4" /></label>
+              <label>Pause length <input type="range" id="opt-pause" min="0" max="2" step="0.1" value="1" /></label>
+              <label>Shuffle takes <input type="number" id="opt-seed" min="0" value="0" /></label>
+              <label class="check"><input type="checkbox" id="opt-check" checked /> Listen to each cut in isolation (slower, more accurate)</label>
+              <label class="check"><input type="checkbox" id="opt-sounds" checked /> Build missing words from sounds</label>
+              <label class="check"><input type="checkbox" id="opt-captions" checked /> Burn in captions</label>
+            </div>
+            <button class="btn primary big" id="generate">Generate video</button>
+            <div class="job hidden" id="job">
+              <div class="job-title" id="job-title"></div>
+              <div class="bar"><div id="job-bar"></div></div>
+              <div class="dim small" id="job-detail"></div>
+              <button class="btn small" id="job-cancel">Cancel</button>
+            </div>
+          </div>
+        </div>
+        <div class="panel hidden" id="result">
+          <h2>Result</h2>
+          <video id="result-video" controls playsinline></video>
+          <div class="actions">
+            <a class="btn primary" id="result-download">Download video</a>
+            <button class="btn" id="result-plan">Download edit plan (JSON)</button>
+          </div>
+          <div class="dim small" id="result-info"></div>
+        </div>
+      </section>
+
+      <section id="view-results" class="view hidden">
+        <div class="head"><div><h1>Results</h1><p class="dim">Videos you've made, kept in this browser.</p></div></div>
+        <div class="runs" id="runs"></div>
+      </section>
+
+      <section id="view-settings" class="view hidden">
+        <div class="head"><div><h1>Settings</h1></div></div>
+        <div class="two">
+          <div class="panel">
+            <h2>Speech recognition</h2>
+            <p class="dim small" id="device"></p>
+            <label>Transcription model <select id="set-model"></select></label>
+            <label>Listening model <select id="set-listen"></select></label>
+            <p class="dim small">Models are downloaded from Hugging Face the first time they're used, then cached by the browser.</p>
+            <button class="btn" id="preload">Download models now</button>
+          </div>
+          <div class="panel">
+            <h2>Timing</h2>
+            <p class="dim small" id="cal-status"></p>
+            <label>Shift Whisper's word times by (ms) <input type="number" id="set-offset" step="10" /></label>
+            <button class="btn" id="calibrate">Measure automatically</button>
+            <h2>Storage</h2>
+            <p class="dim small" id="storage"></p>
+            <button class="btn" id="clear-heard">Clear listening cache</button>
+          </div>
+        </div>
+        <p class="dim small about">Video Slicer runs entirely in your browser: Whisper (ONNX Runtime Web, WebGPU) transcribes,
+          the planner and captions are Rust compiled to WebAssembly, and WebCodecs cuts and encodes. Also available as a desktop
+          app for macOS, Windows and Linux. Open source under the Apache 2.0 license.</p>
+      </section>
+    </main>
+
+    <div class="toasts" id="toasts"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

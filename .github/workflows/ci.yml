@@ -6,8 +6,17 @@ on:
   pull_request:
 
 jobs:
-  build:
-    runs-on: macos-latest
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GGML_NATIVE: "OFF"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -16,8 +25,31 @@ jobs:
           workspaces: |
             . -> target
             app -> target
-      - run: brew install cmake || true
-      - run: cargo build --release --locked
-      - run: cargo test --release --locked
+      - if: runner.os == 'macOS'
+        run: brew install cmake || true
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf libssl-dev libxdo-dev
+      - run: cargo build --release --locked -p video-slicer
+      - run: cargo test --release --locked --workspace --exclude video-slicer-wasm
       - run: cargo build --release --locked
         working-directory: app
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web

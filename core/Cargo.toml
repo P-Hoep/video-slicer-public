@@ -1,0 +1,11 @@
+[package]
+name = "video-slicer-core"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Planning, alignment and caption logic shared by the video-slicer CLI, desktop app and web app"
+
+[dependencies]
+ab_glyph = "0.2"
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }

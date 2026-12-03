@@ -9,16 +9,25 @@ permissions:
   contents: write
 
 jobs:
-  macos:
+  build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-latest        # Apple Silicon
+          - runner: macos-latest          # Apple Silicon
             target: aarch64-apple-darwin
-          - runner: macos-latest        # Intel, cross-compiled
+          - runner: macos-latest          # Intel, cross-compiled
             target: x86_64-apple-darwin
+          - runner: ubuntu-22.04          # older glibc, so the AppImage runs widely
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -33,23 +42,32 @@ jobs:
             . -> target
             app -> target
 
-      - name: Install build tools
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake || true
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
         run: |
-          brew install cmake || true
-          cargo install tauri-cli --version "^2" --locked
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf libssl-dev libxdo-dev file
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
 
       - name: Build
         env:
           TARGET: ${{ matrix.target }}
-        run: scripts/build-macos.sh
+        run: scripts/build-release.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.target }}
+          name: ${{ matrix.target }}
           path: dist/*
 
   release:
-    needs: macos
+    needs: build
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:

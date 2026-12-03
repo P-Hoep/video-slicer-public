@@ -3,9 +3,9 @@
 //! (Transcribing the finished video as a whole is unreliable: Whisper's language
 //! model "repairs" word salad into plausible phrases.)
 
-use crate::plan::{judge, MatchKind, Plan, Verdict};
-use crate::text::narration_words;
 use crate::stt::Listener;
+use video_slicer_core::plan::{judge, Listen, MatchKind, Plan, Verdict};
+use video_slicer_core::text::narration_words;
 use anyhow::Result;
 use std::path::Path;
 

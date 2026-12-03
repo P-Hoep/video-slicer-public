@@ -1,0 +1,60 @@
+{
+ "samples": [
+  {
+   "id": "sample-obama-2016-03-12",
+   "name": "obama-2016-03-12.mp4",
+   "title": "Barack Obama \u00b7 Weekly Address, March 12, 2016",
+   "file": "obama-2016-03-12.mp4",
+   "transcript": "obama-2016-03-12.json",
+   "duration": 188.49,
+   "width": 854,
+   "height": 480,
+   "size": 9085368,
+   "words": 462,
+   "credit": "Public domain (White House), via Wikimedia Commons",
+   "source_url": "https://commons.wikimedia.org/wiki/File:2016-03-12_President_Obama%27s_Weekly_Address.webm"
+  },
+  {
+   "id": "sample-obama-2017-01-07",
+   "name": "obama-2017-01-07.mp4",
+   "title": "Barack Obama \u00b7 Weekly Address, January 7, 2017",
+   "file": "obama-2017-01-07.mp4",
+   "transcript": "obama-2017-01-07.json",
+   "duration": 180.24,
+   "width": 854,
+   "height": 480,
+   "size": 9698039,
+   "words": 440,
+   "credit": "Public domain (White House), via Wikimedia Commons",
+   "source_url": "https://commons.wikimedia.org/wiki/File:2017-01-07_President_Obama%27s_Weekly_Address.webm"
+  },
+  {
+   "id": "sample-trump-2017-03-18",
+   "name": "trump-2017-03-18.mp4",
+   "title": "Donald Trump \u00b7 Weekly Address, March 18, 2017",
+   "file": "trump-2017-03-18.mp4",
+   "transcript": "trump-2017-03-18.json",
+   "duration": 227.19,
+   "width": 854,
+   "height": 480,
+   "size": 10856220,
+   "words": 482,
+   "credit": "Public domain (White House), via Wikimedia Commons",
+   "source_url": "https://commons.wikimedia.org/wiki/File:2017-03-18_President_Trump%27s_Weekly_Address.webm"
+  },
+  {
+   "id": "sample-trump-2017-05-26",
+   "name": "trump-2017-05-26.mp4",
+   "title": "Donald Trump \u00b7 Weekly Address, May 26, 2017",
+   "file": "trump-2017-05-26.mp4",
+   "transcript": "trump-2017-05-26.json",
+   "duration": 160.48,
+   "width": 854,
+   "height": 480,
+   "size": 7308660,
+   "words": 432,
+   "credit": "Public domain (White House), via Wikimedia Commons",
+   "source_url": "https://commons.wikimedia.org/wiki/File:Weekly_Address_-_2017-05-26.webm"
+  }
+ ]
+}

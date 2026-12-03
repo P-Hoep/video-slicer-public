@@ -1,13 +1,10 @@
-mod align;
-mod calibrate;
-mod captions;
 mod media;
-mod plan;
 mod render;
 mod runs;
 mod stt;
-mod text;
 mod verify;
+
+use video_slicer_core::{align, calibrate, captions, plan, text};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -178,9 +175,9 @@ struct RenderArgs {
     /// Don't burn in captions.
     #[arg(long)]
     no_captions: bool,
-    /// Font for the captions.
-    #[arg(long, default_value = "/System/Library/Fonts/Supplemental/Arial Bold.ttf")]
-    font: PathBuf,
+    /// Font (.ttf/.otf) for the captions (default: the bundled Liberation Sans Bold).
+    #[arg(long)]
+    font: Option<PathBuf>,
     /// Scratch folder for rendered slices (reused between runs).
     #[arg(long, default_value = "cache/render")]
     work_dir: PathBuf,
@@ -226,11 +223,15 @@ fn main() -> Result<()> {
             let transcripts = load_transcripts(&cli.stt)?;
             let cfg = stt_config(&cli.stt)?;
             let mut listener = stt::Listener::new(&check_config(&cli.stt)?, &cli.stt.cache)?;
-            let (offset, pass_rate) = calibrate::run(&transcripts, &mut listener, &align::AlignConfig::default(), samples)?;
+            eprintln!("calibrating on up to {samples} words");
+            let (offset, pass_rate) =
+                calibrate::run(&transcripts, &mut listener, &align::AlignConfig::default(), samples, |ms, rate| {
+                    println!("offset {ms:+5} ms: {:5.1}% heard correctly", rate * 100.0)
+                })?;
             listener.save()?;
             let model = model_name(&cfg);
             let cal = calibrate::Calibration { model: model.clone(), offset, pass_rate };
-            std::fs::write(calibrate::path(&cli.stt.cache, &model), serde_json::to_vec_pretty(&cal)?)?;
+            std::fs::write(calibration_path(&cli.stt.cache, &model), serde_json::to_vec_pretty(&cal)?)?;
             println!("using offset {:+.0} ms ({:.1}% heard correctly)", offset * 1000.0, pass_rate * 100.0);
         }
         Cmd::Verify { plan } => {
@@ -268,6 +269,14 @@ fn resolve_config(args: &SttArgs, model: &str) -> Result<stt::SttConfig> {
     Ok(stt::SttConfig { model_path, language: args.language.clone(), beam_size: args.beam_size })
 }
 
+fn calibration_path(cache_dir: &Path, model: &str) -> PathBuf {
+    cache_dir.join(format!("calibration-{model}.json"))
+}
+
+fn load_calibration(cache_dir: &Path, model: &str) -> Option<calibrate::Calibration> {
+    serde_json::from_slice(&std::fs::read(calibration_path(cache_dir, model)).ok()?).ok()
+}
+
 fn model_name(cfg: &stt::SttConfig) -> String {
     cfg.model_path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
@@ -295,7 +304,7 @@ fn make_plan(stt_args: &SttArgs, args: &PlanArgs) -> Result<(plan::Plan, PathBuf
     let offset = match args.offset_ms {
         Some(ms) => ms / 1000.0,
         None => {
-            let cal = calibrate::load(&stt_args.cache, &model_name(&stt_config(stt_args)?));
+            let cal = load_calibration(&stt_args.cache, &model_name(&stt_config(stt_args)?));
             if let Some(c) = &cal {
                 eprintln!("using calibrated offset {:+.0} ms", c.offset * 1000.0);
             }
@@ -321,7 +330,14 @@ fn make_plan(stt_args: &SttArgs, args: &PlanArgs) -> Result<(plan::Plan, PathBuf
         true => None,
         false => Some(stt::Listener::new(&check_config(stt_args)?, &stt_args.cache)?),
     };
-    let plan = plan::build_plan(&transcripts, &narration, &cfg, listener.as_mut())?;
+    let plan = plan::build_plan(
+        &transcripts,
+        &narration,
+        &cfg,
+        listener.as_mut().map(|l| l as &mut dyn plan::Listen),
+        &mut |i, n| eprint!("\rplanning word {i}/{n}"),
+    )?;
+    eprintln!();
     if let Some(l) = &listener {
         l.save()?;
     }
@@ -392,7 +408,13 @@ fn do_render(plan: &plan::Plan, plan_path: &Path, args: &RenderArgs) -> Result<(
     let (width, height) = (width & !1, height & !1); // libx264 with yuv420p needs even dimensions
     let captions = match args.no_captions {
         true => None,
-        false => Some(captions::Captioner::new(&plan.narration, &args.font, width, height)?),
+        false => {
+            let (font, id) = match &args.font {
+                Some(p) => (std::fs::read(p).with_context(|| format!("reading font {}", p.display()))?, p.display().to_string()),
+                None => (video_slicer_core::DEFAULT_FONT.to_vec(), "default".to_string()),
+            };
+            Some(captions::Captioner::new(&plan.narration, font, &id, width, height)?)
+        }
     };
     let cfg = render::RenderConfig {
         width,

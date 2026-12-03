@@ -14,12 +14,19 @@
 //! if it doesn't sound like the target (e.g. it caught part of a neighbouring word).
 
 use crate::align::{AlignConfig, Aligner, Span};
-use crate::stt::{Listener, Transcript};
-use anyhow::Result;
 use crate::text::{narration_words, word_pauses, Pauses};
+use crate::transcript::Transcript;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Something that can transcribe short excerpts in isolation: Whisper in the CLI,
+/// or the browser's model in the web app.
+pub trait Listen {
+    /// What is heard in the given spans played back to back, as normalized words.
+    fn hear(&mut self, spans: &[(&Path, f64, f64)]) -> Result<String>;
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -130,7 +137,8 @@ pub fn build_plan(
     transcripts: &[Transcript],
     narration: &str,
     cfg: &PlanConfig,
-    mut listener: Option<&mut Listener>,
+    mut listener: Option<&mut dyn Listen>,
+    progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Plan> {
     let aligners: Vec<Aligner> = transcripts.iter().map(|t| Aligner::new(t, &cfg.align)).collect();
 
@@ -183,7 +191,7 @@ pub fn build_plan(
         })
         .filter(|&(si, a, b)| b - a >= 0.25 && aligners[si].is_quiet(a, b))
         .collect();
-    let source_index: HashMap<&std::path::Path, usize> =
+    let source_index: HashMap<&Path, usize> =
         transcripts.iter().enumerate().map(|(si, t)| (t.source.as_path(), si)).collect();
 
     let words = narration_words(narration);
@@ -239,7 +247,7 @@ pub fn build_plan(
     };
 
     while i < words.len() {
-        eprint!("\rplanning word {}/{}", i + 1, words.len());
+        progress(i + 1, words.len());
 
         // Hold the pause owed by the previous word before voicing the next one.
         if i > paused_through {
@@ -367,8 +375,6 @@ pub fn build_plan(
         }
         i += 1;
     }
-
-    eprintln!();
 
     // Quiet lead-in and lead-out, so the fades from and to black never swallow a word.
     if let Some(p) = &cfg.pauses {

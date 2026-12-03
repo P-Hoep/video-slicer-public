@@ -3,10 +3,10 @@
 //! offsets and counting how many are heard correctly in isolation.
 
 use crate::align::{AlignConfig, Aligner};
-use crate::stt::{Listener, Transcript};
+use crate::plan::Listen;
+use crate::transcript::Transcript;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 #[derive(Serialize, Deserialize)]
 pub struct Calibration {
@@ -17,7 +17,15 @@ pub struct Calibration {
 
 const OFFSETS_MS: &[i32] = &[-300, -250, -200, -150, -100, -60, -30, 0, 30, 60, 100];
 
-pub fn run(transcripts: &[Transcript], listener: &mut Listener, base: &AlignConfig, samples: usize) -> Result<(f64, f64)> {
+/// Try every offset in `OFFSETS_MS`; `progress(offset_ms, pass_rate)` is called
+/// after each. Returns the best offset (seconds) and its pass rate.
+pub fn run(
+    transcripts: &[Transcript],
+    listener: &mut dyn Listen,
+    base: &AlignConfig,
+    samples: usize,
+    mut progress: impl FnMut(i32, f64),
+) -> Result<(f64, f64)> {
     // Spread the sample evenly over all words long enough to be recognizable alone.
     let all: Vec<(usize, usize)> = transcripts
         .iter()
@@ -28,7 +36,6 @@ pub fn run(transcripts: &[Transcript], listener: &mut Listener, base: &AlignConf
         .collect();
     let step = (all.len() as f64 / samples.max(1) as f64).max(1.0);
     let picked: Vec<(usize, usize)> = (0..samples.min(all.len())).map(|k| all[(k as f64 * step) as usize]).collect();
-    eprintln!("calibrating on {} words", picked.len());
 
     let mut best: (f64, f64) = (0.0, -1.0);
     for &ms in OFFSETS_MS {
@@ -43,19 +50,11 @@ pub fn run(transcripts: &[Transcript], listener: &mut Listener, base: &AlignConf
             }
         }
         let rate = pass as f64 / picked.len().max(1) as f64;
-        println!("offset {ms:+5} ms: {:5.1}% heard correctly", rate * 100.0);
+        progress(ms, rate);
         // Ties go to the smaller correction.
         if rate > best.1 + 1e-9 || ((rate - best.1).abs() < 1e-9 && (ms as f64 / 1000.0).abs() < best.0.abs()) {
             best = (ms as f64 / 1000.0, rate);
         }
     }
     Ok(best)
-}
-
-pub fn path(cache_dir: &Path, model: &str) -> std::path::PathBuf {
-    cache_dir.join(format!("calibration-{model}.json"))
-}
-
-pub fn load(cache_dir: &Path, model: &str) -> Option<Calibration> {
-    serde_json::from_slice(&std::fs::read(path(cache_dir, model)).ok()?).ok()
 }

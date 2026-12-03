@@ -6,7 +6,6 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -17,6 +16,19 @@ use tauri_plugin_dialog::DialogExt;
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "ts"];
 
 type CmdResult<T> = Result<T, String>;
+
+/// A command that opens no console window on Windows (the app has none of its own).
+fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 struct Job {
     kind: String,
@@ -43,7 +55,7 @@ impl AppState {
     fn inside(&self, path: &str) -> CmdResult<PathBuf> {
         let p = PathBuf::from(path);
         let p = if p.is_absolute() { p } else { self.root.join(p) };
-        let canon = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
+        let canon = dunce::canonicalize(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         if !canon.starts_with(&self.root) {
             return Err(format!("{} is outside the project folder", canon.display()));
         }
@@ -81,7 +93,7 @@ fn project(state: State<AppState>) -> ProjectInfo {
     // The CLI is outdated when any of its sources is newer than the binary.
     let built_at = modified_secs(&cli);
     let ffmpeg_found = ["ffmpeg", "ffprobe"].iter().all(|b| {
-        Command::new(b).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        command(b).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     });
     let newest_src = std::fs::read_dir(state.root.join("src"))
         .map(|rd| rd.filter_map(|e| e.ok()).map(|e| modified_secs(&e.path())).max().unwrap_or(0))
@@ -209,30 +221,24 @@ async fn import_paths(state: State<'_, AppState>, paths: Vec<String>) -> CmdResu
     copy_into_input(&state, &paths.into_iter().map(PathBuf::from).collect::<Vec<_>>())
 }
 
-/// Move a project file or folder to the macOS Trash (recoverable).
+/// Move a project file or folder to the Trash / Recycle Bin (recoverable).
 #[tauri::command]
 fn trash(state: State<AppState>, path: String) -> CmdResult<()> {
     let p = state.inside(&path)?;
     if p == state.root {
         return Err("refusing to trash the project folder".into());
     }
-    let script = format!(
-        "tell application \"Finder\" to delete POSIX file \"{}\"",
-        p.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
-    );
-    let out = Command::new("osascript").args(["-e", &script]).output().map_err(err)?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-    }
-    Ok(())
+    trash::delete(&p).map_err(err)
 }
 
 #[tauri::command]
 fn reveal(state: State<AppState>, path: String) -> CmdResult<()> {
     let p = state.inside(&path)?;
-    let flag = if p.is_dir() { None } else { Some("-R") };
-    Command::new("open").args(flag).arg(&p).spawn().map_err(err)?;
-    Ok(())
+    if p.is_dir() {
+        tauri_plugin_opener::open_path(&p, None::<&str>).map_err(err)
+    } else {
+        tauri_plugin_opener::reveal_item_in_dir(&p).map_err(err)
+    }
 }
 
 // ---------------------------------------------------------------- narrations
@@ -311,7 +317,7 @@ async fn vocab(state: State<'_, AppState>) -> CmdResult<HashMap<String, u32>> {
     if let Some(v) = state.vocab.lock().unwrap().clone() {
         return Ok(v);
     }
-    let out = Command::new(state.cli()).arg("vocab").current_dir(&state.root).output().map_err(err)?;
+    let out = command(state.cli()).arg("vocab").current_dir(&state.root).output().map_err(err)?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("vocab failed").to_string());
     }
@@ -441,19 +447,31 @@ fn start_job(app: AppHandle, state: State<AppState>, kind: String, args: Vec<Str
         if state.bundled {
             return Err("the engine is bundled with the app and can't be rebuilt from here".into());
         }
-        let mut c = Command::new("cargo");
+        let mut c = command("cargo");
         c.args(["build", "--release"]);
         c
     } else {
         if !state.cli().is_file() {
             return Err("the video-slicer CLI isn't built yet (Settings → Build CLI)".into());
         }
-        let mut c = Command::new(state.cli());
+        let mut c = command(state.cli());
         c.args(&args);
         c
     };
     // Its own process group, so cancelling also stops ffmpeg and transcription children.
-    cmd.current_dir(&state.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    cmd.current_dir(&state.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
     let mut child = cmd.spawn().map_err(err)?;
     *slot = Some(Job { kind: kind.clone(), pid: child.id() });
     drop(slot);
@@ -511,7 +529,10 @@ fn cancel_job(state: State<AppState>) -> CmdResult<()> {
     if let Some(job) = slot.as_mut() {
         let pid = job.pid;
         job.pid = 0; // marks it as cancelled for the job-done event
-        Command::new("kill").args(["-TERM", &format!("-{pid}")]).status().map_err(err)?;
+        #[cfg(unix)]
+        command("kill").args(["-TERM", &format!("-{pid}")]).status().map_err(err)?;
+        #[cfg(windows)]
+        command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status().map_err(err)?;
     }
     Ok(())
 }
@@ -527,6 +548,7 @@ fn migrate_narration(root: &Path) {
 }
 
 /// Apps started from Finder get a minimal PATH, which misses Homebrew's ffmpeg.
+#[cfg(target_os = "macos")]
 fn extend_path() {
     let current = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&current).collect();
@@ -541,29 +563,29 @@ fn extend_path() {
     }
 }
 
-/// The engine shipped inside the `.app` (`Contents/MacOS/video-slicer`), if this
-/// is a packaged build.
+#[cfg(not(target_os = "macos"))]
+fn extend_path() {}
+
+const ENGINE: &str = if cfg!(windows) { "video-slicer.exe" } else { "video-slicer" };
+
+/// The engine shipped next to the app executable, in a packaged build (set by
+/// scripts/build-release.sh through VIDEO_SLICER_BUNDLED).
 fn bundled_cli() -> Option<PathBuf> {
+    option_env!("VIDEO_SLICER_BUNDLED")?;
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    if !dir.ends_with("Contents/MacOS") {
-        return None;
-    }
-    Some(dir.join("video-slicer")).filter(|p| p.is_file())
+    Some(exe.parent()?.join(ENGINE)).filter(|p| p.is_file())
 }
 
 fn main() {
     extend_path();
     let bundled = bundled_cli();
     let (root, cli) = match &bundled {
-        // Packaged app: the project lives in ~/Documents/Video Slicer unless
+        // Packaged app: the project lives in Documents/Video Slicer unless
         // VIDEO_SLICER_ROOT says otherwise.
         Some(cli) => {
             let root = std::env::var_os("VIDEO_SLICER_ROOT").map(PathBuf::from).unwrap_or_else(|| {
-                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-                home.join("Documents").join("Video Slicer")
+                dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("Video Slicer")
             });
-            let _ = std::fs::create_dir_all(&root);
             for sub in ["input", "output", "cache", "models", "narrations"] {
                 let _ = std::fs::create_dir_all(root.join(sub));
             }
@@ -576,11 +598,11 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
             let _ = std::fs::create_dir_all(root.join("input"));
-            let cli = root.join("target/release/video-slicer");
+            let cli = root.join("target/release").join(ENGINE);
             (root, cli)
         }
     };
-    let root = root.canonicalize().expect("project folder not found");
+    let root = dunce::canonicalize(&root).expect("project folder not found");
     if bundled.is_none() {
         migrate_narration(&root);
     }
@@ -588,6 +610,7 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             // Let the webview play videos from the project folder, and nothing else.
             app.asset_protocol_scope().allow_directory(&asset_root, true)?;

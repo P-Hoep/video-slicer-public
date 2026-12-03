@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Video Slicer</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b2d6e"/>
+      <stop offset="0.55" stop-color="#5b2a86"/>
+      <stop offset="1" stop-color="#c2366b"/>
+    </linearGradient>
+    <linearGradient id="hl" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffe14d"/>
+      <stop offset="1" stop-color="#ffb800"/>
+    </linearGradient>
+    <clipPath id="top"><rect x="0" y="0" width="512" height="206"/></clipPath>
+    <clipPath id="mid"><rect x="0" y="222" width="512" height="68"/></clipPath>
+    <clipPath id="bot"><rect x="0" y="306" width="512" height="206"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g stroke-linejoin="round" stroke-width="40">
+    <polygon clip-path="url(#top)" points="196,140 196,372 396,256" fill="#fff" stroke="#fff"/>
+    <polygon clip-path="url(#mid)" points="196,140 196,372 396,256" fill="url(#hl)" stroke="url(#hl)" transform="translate(-40 0)"/>
+    <polygon clip-path="url(#bot)" points="196,140 196,372 396,256" fill="#fff" stroke="#fff" transform="translate(20 0)"/>
+  </g>
+  <rect x="70" y="236" width="50" height="10" rx="5" fill="#fff" opacity="0.5"/>
+  <rect x="88" y="266" width="32" height="10" rx="5" fill="#fff" opacity="0.35"/>
+</svg>

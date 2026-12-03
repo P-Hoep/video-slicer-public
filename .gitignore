@@ -17,3 +17,10 @@ rustc-ice-*.txt
 # Engine copied into the app bundle at release time
 /app/binaries/
 /dist/
+
+# Web build output
+/web/node_modules/
+/web/dist/
+/web/src/pkg/
+/web/.wrangler/
+/.playwright-mcp/

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="128" alt="Video Slicer logo"></p>
+
 # video-slicer
 
 Re-cuts a folder of talking videos so that, played back to back, the cuts speak a
@@ -5,7 +7,11 @@ narration you supply. Every word of the narration is a quick cut to a moment in
 one of the source videos where that word is spoken, with burned-in captions that
 highlight the word being said.
 
-There's a command-line engine and a desktop app (Tauri) that drives it.
+It comes in three forms that share one Rust core:
+
+- a **command-line engine** for macOS, Windows and Linux,
+- a **desktop app** (Tauri) for macOS, Windows and Linux, with the engine built in,
+- a **web version** that runs entirely in your browser: **[try it](https://video-slicer.16522c10-f242-4259-99e3-d2ed66bee984.workers.dev)**.
 
 ## How it works
 
@@ -34,36 +40,106 @@ There's a command-line engine and a desktop app (Tauri) that drives it.
 
 ## Download
 
-Prebuilt macOS builds are on the
+Prebuilt builds are on the
 [Releases](https://github.com/P-Hoep/video-slicer-public/releases) page:
 
 | file | what it is |
 |---|---|
 | `Video-Slicer-<version>-macos-arm64.dmg` | desktop app for Apple Silicon |
 | `Video-Slicer-<version>-macos-x86_64.dmg` | desktop app for Intel Macs |
-| `video-slicer-<version>-macos-<arch>.tar.gz` | command-line engine only |
+| `Video-Slicer-<version>-windows-x86_64-setup.exe` / `.msi` | desktop app for Windows |
+| `Video-Slicer-<version>-linux-<arch>.deb` / `.AppImage` | desktop app for Linux (x86_64 and arm64) |
+| `video-slicer-<version>-<os>-<arch>.tar.gz` / `.zip` | command-line engine only |
 
-The app has the engine built in. You only need ffmpeg (`brew install ffmpeg`).
-It keeps its videos, narrations, transcripts and renders in
-`~/Documents/Video Slicer` (set `VIDEO_SLICER_ROOT` to use another folder).
+`SHA256SUMS.txt` lists a checksum for every file.
 
-The builds are not signed with an Apple Developer ID, so macOS blocks them on
-first launch. Open the app once, then go to **System Settings → Privacy &
-Security** and click **Open Anyway**. You can also clear the quarantine flag:
+The apps have the engine built in. You also need ffmpeg:
+
+| OS | install ffmpeg |
+|---|---|
+| macOS | `brew install ffmpeg` |
+| Windows | `winget install ffmpeg` |
+| Debian/Ubuntu | `sudo apt install ffmpeg` (the `.deb` pulls it in) |
+| Fedora | `sudo dnf install ffmpeg` |
+
+The app keeps its videos, narrations, transcripts and renders in
+`Documents/Video Slicer` (set `VIDEO_SLICER_ROOT` to use another folder).
+
+The builds are not code-signed:
+
+- **macOS** blocks them on first launch. Open the app once, then go to
+  **System Settings → Privacy & Security** and click **Open Anyway**, or clear
+  the quarantine flag:
+
+  ```sh
+  xattr -dr com.apple.quarantine "/Applications/Video Slicer.app"
+  ```
+
+- **Windows** SmartScreen may warn about an unknown publisher. Click
+  **More info → Run anyway**.
+
+Only Apple Silicon uses the GPU (Metal) for Whisper. Windows and Linux builds run
+Whisper on the CPU, which is slower; use a smaller model (Settings → Engine, or
+`--model small.en`) on those machines.
+
+## Web version
+
+**[Open the web version]({URL})**. Nothing is uploaded: your videos, transcripts
+and renders stay in the browser (IndexedDB), and all processing happens on your
+device.
+
+- The planner, aligner, sound builder and caption renderer are the same Rust code
+  as the CLI, compiled to WebAssembly (`web/wasm`).
+- Whisper runs as ONNX models through
+  [transformers.js](https://github.com/huggingface/transformers.js), on WebGPU where
+  available and WebAssembly otherwise. Models are downloaded from Hugging Face on
+  first use and cached by the browser.
+- Video is decoded and encoded with WebCodecs through
+  [Mediabunny](https://mediabunny.dev). The output is an MP4 (H.264/AAC), or WebM
+  where the browser can't encode H.264.
+
+It works best in a recent Chrome or Edge on a machine with a GPU. Safari and
+Firefox work if they support WebCodecs, but transcription is slower without WebGPU.
+
+### Sample videos
+
+The web version ships four White House weekly addresses, two by Barack Obama and
+two by Donald Trump. They are works of the U.S. federal government and in the
+public domain, from Wikimedia Commons. They are already transcribed, so you can
+generate a video right away. Anything made from them is an obvious word-by-word
+re-cut: use it for parody, not to put words in anyone's mouth. Remove any sample
+with its ✕ button; **Restore samples** brings them back. See
+[`web/public/samples/README.md`](web/public/samples/README.md) to drop them from the
+build.
+
+### Building and deploying the web version
+
+Needs Node 20+, the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli`
+0.2.130:
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/Video Slicer.app"
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+cd web
+npm install
+npm run wasm      # Rust core -> web/src/pkg
+npm run dev       # http://localhost:5173
+npm run deploy    # build and deploy to Cloudflare Workers (needs `npx wrangler login`)
 ```
+
+The site is static files plus a small Worker (`web/worker/index.js`) that sets
+response headers. In particular it sends no `Referer`, because Hugging Face refuses
+model downloads referred from `workers.dev` addresses.
 
 ## Requirements (building from source)
 
-- macOS 13 or later. Apple Silicon is recommended: Whisper is built with Metal, and captions default to
-  the system Arial Bold font (use `--font` to pick another `.ttf`/`.otf`).
-- Rust (cargo), ffmpeg/ffprobe, cmake (to build whisper.cpp), curl.
-
-  ```sh
-  brew install ffmpeg cmake
-  ```
+- macOS 13 or later, Windows 10 or later, or Linux. On Apple Silicon Whisper is
+  built with Metal; elsewhere it runs on the CPU.
+- Rust (cargo), ffmpeg/ffprobe, cmake and a C++ compiler (to build whisper.cpp),
+  and curl. On macOS: `brew install ffmpeg cmake`. On Linux, building the app
+  also needs the Tauri system packages (WebKitGTK, see `.github/workflows/ci.yml`).
+- Captions use the bundled Liberation Sans Bold font (SIL Open Font License); use
+  `--font` to pick another `.ttf`/`.otf`.
 
 - The Whisper model is downloaded automatically to `models/` on first use
   (`large-v3-turbo` by default, about 1.6 GB).
@@ -105,13 +181,27 @@ Built from source, the app works on the project folder it was built in (set
 
 ### Packaging
 
-`scripts/build-macos.sh` builds the release files into `dist/`. That means the
-`.app` and `.dmg` with the engine bundled inside, and a CLI archive. It needs the
-Tauri CLI (`cargo install tauri-cli --version "^2"`). To cross-build for Intel,
-set `TARGET=x86_64-apple-darwin`.
+`scripts/build-release.sh` builds the release files for the machine it runs on
+into `dist/`: the app installers with the engine bundled inside (`.dmg` on macOS,
+`.exe`/`.msi` on Windows, `.deb`/`.AppImage` on Linux) and a CLI archive. It needs
+the Tauri CLI (`cargo install tauri-cli --version "^2"`). Set `TARGET` to
+cross-build, for example `TARGET=x86_64-apple-darwin` on an Apple Silicon Mac.
+On Windows, run it from Git Bash.
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`. It builds Apple Silicon
-and Intel versions and attaches them to a draft GitHub release.
+Pushing a `v*` tag runs `.github/workflows/release.yml`. It builds macOS (Apple
+Silicon and Intel), Windows (x86_64) and Linux (x86_64 and arm64) versions and
+attaches them to a draft GitHub release.
+
+## Code layout
+
+| path | what it is |
+|---|---|
+| `core/` | `video-slicer-core`: transcripts, alignment, planning, sounds, calibration and captions, with no file or process I/O |
+| `src/` | the CLI: Whisper (whisper.cpp), ffmpeg rendering, folders and caching |
+| `app/` | the Tauri desktop app (not a workspace member; it has its own lockfile) |
+| `web/wasm/` | WebAssembly bindings for the core |
+| `web/` | the browser app (Vite), its Worker and the sample videos |
+| `assets/` | the logo |
 
 ## Commands
 
@@ -162,7 +252,7 @@ See `--help` on each command for the full list.
 | `--width`, `--height`, `--fps` | output format (defaults: first source's size, 30 fps) |
 | `--crf 18`, `--preset veryfast` | x264 quality and speed |
 | `--no-captions` | don't burn in captions |
-| `--font PATH` | caption font |
+| `--font PATH` | caption font (default: bundled Liberation Sans Bold) |
 | `--fade-ms 4` | audio fade at each cut |
 | `--edge-fade-ms 600`, `--black-secs 2` | fade from and to black at the start and end (0 to disable) |
 
@@ -178,3 +268,6 @@ See `--help` on each command for the full list.
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+The bundled Liberation Sans font is under the SIL Open Font License
+(`core/fonts/LiberationSans-LICENSE.txt`). The sample videos are public domain.

@@ -7,10 +7,10 @@
 //! - slices carry PCM audio, so the AAC encoder's priming delay is paid once for
 //!   the whole video rather than once per slice.
 
-use crate::captions::Captioner;
 use crate::media::run_ffmpeg;
-use crate::text::narration_words;
-use crate::plan::Plan;
+use video_slicer_core::captions::Captioner;
+use video_slicer_core::plan::Plan;
+use video_slicer_core::text::narration_words;
 use anyhow::{bail, Result};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -49,7 +49,7 @@ pub fn render(plan: &Plan, out: &Path, cfg: &RenderConfig) -> Result<()> {
         .map(|s| {
             let caption = match &cfg.captions {
                 // During a pause the line stays up with nothing highlighted.
-                Some(c) => c.image(s.word..s.word + narration_words(&s.narration).len(), &cfg.work_dir.join("captions"))?,
+                Some(c) => caption_png(c, s.word..s.word + narration_words(&s.narration).len(), &cfg.work_dir.join("captions"))?,
                 None => None,
             };
             let path = render_slice(&s.source, s.start, s.end, s.gain_db, caption.as_deref(), &slice_dir, cfg)?;
@@ -99,6 +99,23 @@ pub fn render(plan: &Plan, out: &Path, cfg: &RenderConfig) -> Result<()> {
         cmd.args(["-af", limiter, "-c:v", "copy"]);
     }
     run_ffmpeg(cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]).arg(out))
+}
+
+/// The caption for narration words `words` as a PNG, cached in `dir`.
+fn caption_png(c: &Captioner, words: std::ops::Range<usize>, dir: &Path) -> Result<Option<PathBuf>> {
+    let Some(key) = c.key(words.clone()) else { return Ok(None) };
+    let hash: String = Sha256::digest(key.as_bytes())[..10].iter().map(|b| format!("{b:02x}")).collect();
+    let path = dir.join(format!("{hash}.png"));
+    if path.exists() {
+        return Ok(Some(path));
+    }
+    let Some(img) = c.image(words) else { return Ok(None) };
+    let img = image::RgbaImage::from_raw(img.width, img.height, img.rgba).expect("caption buffer size");
+    std::fs::create_dir_all(dir)?;
+    let tmp = crate::media::temp_path(&path);
+    img.save_with_format(&tmp, image::ImageFormat::Png)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(Some(path))
 }
 
 fn render_slice(

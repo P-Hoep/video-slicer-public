@@ -1,0 +1,21 @@
+{
+  "name": "video-slicer-web",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "wasm": "../scripts/build-wasm.sh",
+    "dev": "npm run wasm && vite",
+    "build": "npm run wasm && vite build",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "mediabunny": "^1.66.5"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1",
+    "wrangler": "^4.170.0"
+  }
+}

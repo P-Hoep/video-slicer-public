@@ -6,7 +6,7 @@
 //! and trailing silence, then add a little padding back so onsets and releases
 //! aren't clipped.
 
-use crate::stt::{Transcript, ENV_HOP_SECS};
+use crate::transcript::{Transcript, ENV_HOP_SECS};
 
 #[derive(Clone, Debug)]
 pub struct AlignConfig {

@@ -1,14 +1,20 @@
 //! Burned-in captions: the short page of narration being spoken, with the current
 //! word highlighted. Each slice voices exactly one narration word (or phrase), so a
-//! slice's caption is a single still image, drawn here as a transparent PNG and
-//! overlaid by ffmpeg while the slice is rendered.
+//! slice's caption is a single still image, drawn here as transparent RGBA pixels
+//! that the renderer overlays while the slice plays.
 
 use crate::text::normalize;
 use ab_glyph::{Font, FontVec, PxScale, PxScaleFont, ScaleFont};
 use anyhow::{Context, Result};
-use sha2::{Digest, Sha256};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+
+/// A rendered caption: `width` x `height` straight-alpha RGBA pixels, to be drawn
+/// at the frame's full width with its top at `position` of the frame height.
+pub struct CaptionImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
 
 const FILL: [u8; 3] = [255, 255, 255];
 const HIGHLIGHT: [u8; 3] = [255, 214, 0];
@@ -35,9 +41,9 @@ pub struct Captioner {
 }
 
 impl Captioner {
-    pub fn new(narration: &str, font_path: &Path, width: u32, height: u32) -> Result<Self> {
-        let bytes = std::fs::read(font_path).with_context(|| format!("reading font {}", font_path.display()))?;
-        let font = FontVec::try_from_vec(bytes).context("unsupported font file")?;
+    /// `font_id` names the font in cache keys (e.g. its path).
+    pub fn new(narration: &str, font: Vec<u8>, font_id: &str, width: u32, height: u32) -> Result<Self> {
+        let font = FontVec::try_from_vec(font).context("unsupported font file")?;
 
         let scaled = font.as_scaled(PxScale::from(font_size(width, height)));
         let max_w = max_row_width(width);
@@ -66,7 +72,7 @@ impl Captioner {
 
         Ok(Self {
             font,
-            font_id: font_path.display().to_string(),
+            font_id: font_id.to_string(),
             pages,
             page_of,
             width,
@@ -75,23 +81,22 @@ impl Captioner {
         })
     }
 
-    /// The caption image for a slice voicing narration words `words`, cached in
-    /// `dir`. An empty range shows the page of `words.start` with no highlight.
-    pub fn image(&self, words: Range<usize>, dir: &Path) -> Result<Option<PathBuf>> {
-        let Some(&page) = self.page_of.get(words.start) else { return Ok(None) };
+    /// A key identifying the image `image(words)` would draw, for caching. Keyed on
+    /// the page's text, not just its position: another narration can have different
+    /// words at the same spot.
+    pub fn key(&self, words: Range<usize>) -> Option<String> {
+        let &page = self.page_of.get(words.start)?;
         let tokens = &self.pages[page];
-
-        // Key on the page's text, not just its position: caption images are shared
-        // between runs, and another narration can have different words at the same spot.
         let text: Vec<&str> = tokens.iter().map(|t| t.text.as_str()).collect();
         let lit = words.start.saturating_sub(tokens[0].words.start)..words.end.saturating_sub(tokens[0].words.start);
-        let key = format!("v3|{}|{}x{}|{}|{lit:?}", self.font_id, self.width, self.height, text.join(" "));
-        let hash: String = Sha256::digest(key.as_bytes())[..10].iter().map(|b| format!("{b:02x}")).collect();
-        let path = dir.join(format!("{hash}.png"));
-        if path.exists() {
-            return Ok(Some(path));
-        }
+        Some(format!("v3|{}|{}x{}|{}|{lit:?}", self.font_id, self.width, self.height, text.join(" ")))
+    }
 
+    /// The caption for a slice voicing narration words `words`. An empty range
+    /// shows the page of `words.start` with no highlight.
+    pub fn image(&self, words: Range<usize>) -> Option<CaptionImage> {
+        let &page = self.page_of.get(words.start)?;
+        let tokens = &self.pages[page];
         let size = font_size(self.width, self.height);
         let font = self.font.as_scaled(PxScale::from(size));
         let space = font.h_advance(font.glyph_id(' '));
@@ -152,7 +157,7 @@ impl Captioner {
         };
 
         // Outline: the glyph coverage dilated by a disc of radius `stroke`.
-        let mut out = image::RgbaImage::new(w as u32, h as u32);
+        let mut out = vec![0u8; w * h * 4];
         for y in 0..h as i32 {
             for x in 0..w as i32 {
                 let mut s = 0f32;
@@ -176,14 +181,10 @@ impl Captioner {
                     continue;
                 }
                 let rgb = col[i].map(|c| (c as f32 * f / a).round() as u8);
-                out.put_pixel(x as u32, y as u32, image::Rgba([rgb[0], rgb[1], rgb[2], (a * 255.0).round() as u8]));
+                out[i * 4..i * 4 + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], (a * 255.0).round() as u8]);
             }
         }
-        std::fs::create_dir_all(dir)?;
-        let tmp = crate::media::temp_path(&path);
-        out.save(&tmp)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(Some(path))
+        Some(CaptionImage { width: w as u32, height: h as u32, rgba: out })
     }
 }
 
@@ -247,7 +248,9 @@ mod tests {
     use super::*;
     use crate::text::narration_words;
 
-    const FONT: &str = "/System/Library/Fonts/Supplemental/Arial Bold.ttf";
+    fn captioner(narration: &str, w: u32, h: u32) -> Captioner {
+        Captioner::new(narration, crate::DEFAULT_FONT.to_vec(), "default", w, h).unwrap()
+    }
 
     #[test]
     fn long_lines_split_into_short_pages() {
@@ -255,7 +258,7 @@ mod tests {
                          I had thought about doing an autotune thing like that but I'm not musical at all and this \
                          sentence just keeps on going for a long time.\n\nwell-known end";
         for (w, h) in [(576, 1024), (1920, 1080)] {
-            let c = Captioner::new(narration, Path::new(FONT), w, h).unwrap();
+            let c = captioner(narration, w, h);
             let font = c.font.as_scaled(PxScale::from(font_size(w, h)));
             assert!(c.pages.len() > 4);
             assert_eq!(c.page_of.len(), narration_words(narration).len());
@@ -266,7 +269,7 @@ mod tests {
 
     #[test]
     fn sentences_end_a_page() {
-        let c = Captioner::new("One two. Three \"four?\" Five", Path::new(FONT), 576, 1024).unwrap();
+        let c = captioner("One two. Three \"four?\" Five", 576, 1024);
         let text: Vec<Vec<&str>> = c.pages.iter().map(|p| p.iter().map(|t| t.text.as_str()).collect()).collect();
         assert_eq!(text, [vec!["One", "two."], vec!["Three", "\"four?\""], vec!["Five"]]);
     }

@@ -1,15 +1,15 @@
 //! Speech-to-text with word-level timestamps, cached per input video.
 //!
-//! Whisper's DTW token timestamps (`t_dtw`) fall inside each token, so the cut
-//! between two tokens is placed halfway between their timestamps. A word is the
-//! run of tokens from one space-prefixed token to the next. `align` later tightens these bounds against
+//! Whisper's DTW token timestamps (`t_dtw`) are turned into timed words by
+//! `video_slicer_core::transcript`; `align` later tightens these bounds against
 //! the audio energy, so the cache stores the raw times plus an energy envelope.
 
 use crate::media;
-use crate::text::{narration_words, normalize};
 use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use video_slicer_core::plan::Listen;
+use video_slicer_core::text::narration_words;
+pub use video_slicer_core::transcript::{RawToken, Transcript, CACHE_VERSION};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,68 +17,6 @@ use whisper_rs::{
     DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext,
     WhisperContextParameters, WhisperState,
 };
-
-/// Bump when the cached format or the transcription settings change.
-const CACHE_VERSION: u32 = 3;
-
-/// Envelope resolution: one RMS value every 5 ms over a 10 ms window.
-pub const ENV_HOP_SECS: f64 = 0.005;
-const ENV_HOP: usize = 80;
-const ENV_WIN: usize = 160;
-
-#[derive(Serialize, Deserialize, Clone)]
-pub struct Token {
-    /// Normalized text of the token (lowercase letters/digits/apostrophes).
-    pub norm: String,
-    /// Start in seconds.
-    pub start: f64,
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-pub struct Word {
-    /// Text as Whisper wrote it, including punctuation.
-    pub text: String,
-    pub norm: String,
-    pub start: f64,
-    pub end: f64,
-    /// Mean token probability, a rough confidence score.
-    pub prob: f32,
-    /// True when the word starts or ends a Whisper segment, where timings are less reliable.
-    pub seg_edge: bool,
-    pub tokens: Vec<Token>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Transcript {
-    pub version: u32,
-    pub source: PathBuf,
-    pub duration: f64,
-    pub words: Vec<Word>,
-    /// RMS level in tenths of a dB, one value per `ENV_HOP_SECS`.
-    pub envelope_ddb: Vec<i16>,
-}
-
-impl Transcript {
-    /// Speech loudness of `[from, to]`: the power average of its loudest 60% of
-    /// frames, so short silences inside the span don't drag it down.
-    pub fn loudness_db(&self, from: f64, to: f64) -> Option<f64> {
-        let a = (from / ENV_HOP_SECS).max(0.0) as usize;
-        let b = ((to / ENV_HOP_SECS) as usize).min(self.envelope_ddb.len());
-        let mut levels: Vec<i16> = self.envelope_ddb.get(a..b)?.to_vec();
-        if levels.is_empty() {
-            return None;
-        }
-        levels.sort_unstable_by(|x, y| y.cmp(x));
-        levels.truncate((levels.len() * 3).div_ceil(5));
-        let power = levels.iter().map(|&v| 10f64.powf(v as f64 / 100.0)).sum::<f64>() / levels.len() as f64;
-        Some(10.0 * power.log10())
-    }
-
-    pub fn envelope_db(&self, t: f64) -> f32 {
-        let i = ((t / ENV_HOP_SECS).round().max(0.0) as usize).min(self.envelope_ddb.len().saturating_sub(1));
-        self.envelope_ddb.get(i).map(|&v| v as f32 / 10.0).unwrap_or(-100.0)
-    }
-}
 
 pub struct SttConfig {
     pub model_path: PathBuf,
@@ -259,10 +197,8 @@ fn load_model(cfg: &SttConfig, with_dtw: bool) -> Result<WhisperContext> {
 
 fn transcribe(ctx: &WhisperContext, video: &Path, cfg: &SttConfig, greedy: bool) -> Result<Transcript> {
     let audio = media::decode_audio_16k_mono(video)?;
-    let duration = audio.len() as f64 / media::STT_SAMPLE_RATE as f64;
-    let envelope_ddb = envelope(&audio);
     if audio.is_empty() {
-        return Ok(Transcript { version: CACHE_VERSION, source: video.to_path_buf(), duration, words: vec![], envelope_ddb });
+        return Ok(video_slicer_core::transcript::transcript(video.to_path_buf(), &audio, &[]));
     }
 
     let strategy = match greedy {
@@ -283,18 +219,9 @@ fn transcribe(ctx: &WhisperContext, video: &Path, cfg: &SttConfig, greedy: bool)
     state.full(params, &audio)?;
     eprintln!();
 
-    // Collect the text tokens with their DTW time. That time falls inside the
-    // token, so the cut between two tokens goes halfway between their times.
-    struct Raw {
-        text: String,
-        norm: String,
-        t: f64,
-        p: f32,
-        seg_first: bool,
-        seg_last: bool,
-    }
+    // The text tokens with their DTW time, which falls inside the token.
     let eot = ctx.token_eot();
-    let mut raw: Vec<Raw> = Vec::new();
+    let mut raw: Vec<RawToken> = Vec::new();
     for seg in state.as_iter() {
         let first = raw.len();
         for i in 0..seg.n_tokens() {
@@ -302,76 +229,21 @@ fn transcribe(ctx: &WhisperContext, video: &Path, cfg: &SttConfig, greedy: bool)
             if tok.token_id() >= eot {
                 continue; // special and timestamp tokens
             }
-            let text = tok.to_str_lossy()?.into_owned();
             let data = tok.token_data();
             let t = if data.t_dtw >= 0 { data.t_dtw } else { data.t0 } as f64 / 100.0;
-            let norm = normalize(&text);
-            raw.push(Raw { text, norm, t, p: data.p, seg_first: raw.len() == first, seg_last: false });
+            raw.push(RawToken {
+                text: tok.to_str_lossy()?.into_owned(),
+                t,
+                p: data.p,
+                seg_first: raw.len() == first,
+                seg_last: false,
+            });
         }
         if raw.len() > first {
             raw.last_mut().unwrap().seg_last = true;
         }
     }
-
-    // Times of the sounding tokens only; punctuation carries no sound.
-    let voiced: Vec<usize> = (0..raw.len()).filter(|&k| !raw[k].norm.is_empty()).collect();
-    let mut bounds = vec![(0.0, 0.0); raw.len()];
-    for (n, &k) in voiced.iter().enumerate() {
-        let t = raw[k].t;
-        let before = n.checked_sub(1).map(|m| (raw[voiced[m]].t + t) / 2.0).unwrap_or(t - 0.15);
-        let after = voiced.get(n + 1).map(|&m| (t + raw[m].t) / 2.0).unwrap_or(t + 0.15);
-        bounds[k] = (before.max(0.0), after.min(duration));
-    }
-
-    let mut words: Vec<Word> = Vec::new();
-    let mut current: Option<Word> = None;
-    let mut probs: Vec<f32> = Vec::new();
-    let flush = |current: &mut Option<Word>, probs: &mut Vec<f32>, words: &mut Vec<Word>| {
-        if let Some(mut w) = current.take() {
-            w.prob = probs.iter().sum::<f32>() / probs.len().max(1) as f32;
-            w.text = w.text.trim().to_string();
-            w.norm = normalize(&w.text);
-            if !w.norm.is_empty() {
-                words.push(w);
-            }
-        }
-        probs.clear();
-    };
-
-    for (k, r) in raw.iter().enumerate() {
-        if r.seg_first {
-            flush(&mut current, &mut probs, &mut words);
-        }
-        if r.norm.is_empty() {
-            if let Some(w) = current.as_mut() {
-                w.text.push_str(&r.text);
-                w.seg_edge |= r.seg_last;
-            }
-            continue;
-        }
-        let hyphen_join = current.as_ref().is_some_and(|w| w.text.ends_with('-'));
-        if current.is_none() || r.text.starts_with(' ') || r.text.starts_with('-') || hyphen_join {
-            flush(&mut current, &mut probs, &mut words);
-            current = Some(Word {
-                text: String::new(),
-                norm: String::new(),
-                start: bounds[k].0,
-                end: bounds[k].1,
-                prob: 0.0,
-                seg_edge: r.seg_first,
-                tokens: Vec::new(),
-            });
-        }
-        let w = current.as_mut().unwrap();
-        w.text.push_str(&r.text);
-        w.end = bounds[k].1;
-        w.seg_edge |= r.seg_last;
-        w.tokens.push(Token { norm: r.norm.clone(), start: bounds[k].0 });
-        probs.push(r.p);
-    }
-    flush(&mut current, &mut probs, &mut words);
-
-    Ok(Transcript { version: CACHE_VERSION, source: video.to_path_buf(), duration, words, envelope_ddb })
+    Ok(video_slicer_core::transcript::transcript(video.to_path_buf(), &audio, &raw))
 }
 
 /// Transcribes short excerpts in isolation, to check that a slice really contains
@@ -397,8 +269,15 @@ impl Listener {
         Ok(Self { state, language: cfg.language.clone(), audio: HashMap::new(), heard, cache_path })
     }
 
+    pub fn save(&self) -> Result<()> {
+        std::fs::write(&self.cache_path, serde_json::to_vec(&self.heard)?)?;
+        Ok(())
+    }
+}
+
+impl Listen for Listener {
     /// What Whisper hears in the given spans played back to back, as normalized words.
-    pub fn hear(&mut self, spans: &[(&Path, f64, f64)]) -> Result<String> {
+    fn hear(&mut self, spans: &[(&Path, f64, f64)]) -> Result<String> {
         let key: Vec<String> = spans.iter().map(|(p, a, b)| format!("{}|{a:.3}|{b:.3}", p.display())).collect();
         let key = key.join(";");
         if let Some(text) = self.heard.get(&key) {
@@ -445,26 +324,4 @@ impl Listener {
         self.heard.insert(key, words.clone());
         Ok(words)
     }
-
-    pub fn save(&self) -> Result<()> {
-        std::fs::write(&self.cache_path, serde_json::to_vec(&self.heard)?)?;
-        Ok(())
-    }
-}
-
-fn envelope(audio: &[f32]) -> Vec<i16> {
-    let n = audio.len() / ENV_HOP + 1;
-    (0..n)
-        .map(|i| {
-            let center = i * ENV_HOP;
-            let lo = center.saturating_sub(ENV_WIN / 2);
-            let hi = (center + ENV_WIN / 2).min(audio.len());
-            if hi <= lo {
-                return -1000;
-            }
-            let ms = audio[lo..hi].iter().map(|s| s * s).sum::<f32>() / (hi - lo) as f32;
-            let db = 10.0 * (ms + 1e-10).log10();
-            (db * 10.0).round().clamp(-1000.0, 0.0) as i16
-        })
-        .collect()
 }
