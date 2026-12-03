@@ -35,7 +35,7 @@ There's a command-line engine and a desktop app (Tauri) that drives it.
 ## Download
 
 Prebuilt macOS builds are on the
-[Releases](https://github.com/P-Hoep/video-slicer/releases) page:
+[Releases](https://github.com/P-Hoep/video-slicer-public/releases) page:
 
 | file | what it is |
 |---|---|
@@ -71,8 +71,8 @@ xattr -dr com.apple.quarantine "/Applications/Video Slicer.app"
 ## Quick start
 
 ```sh
-git clone https://github.com/P-Hoep/video-slicer.git
-cd video-slicer
+git clone https://github.com/P-Hoep/video-slicer-public.git
+cd video-slicer-public
 cargo build --release
 alias vs=./target/release/video-slicer
 
