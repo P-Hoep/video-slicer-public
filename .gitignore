@@ -1,0 +1,15 @@
+# Build output
+/target
+/app/target
+**/*.rs.bk
+rustc-ice-*.txt
+
+# macOS
+.DS_Store
+
+# Working data (videos, transcripts, models, renders)
+/input/
+/output/
+/cache/
+/models/
+/narrations/

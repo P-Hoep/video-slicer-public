@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Video Slicer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>Video Slicer</span>
+    </div>
+    <nav>
+      <button class="nav-item active" data-view="generate">Generate</button>
+      <button class="nav-item" data-view="narrations">Narrations</button>
+      <button class="nav-item" data-view="inputs">Input videos <span class="count" id="nav-inputs"></span></button>
+      <button class="nav-item" data-view="outputs">Outputs <span class="count" id="nav-outputs"></span></button>
+      <button class="nav-item" data-view="settings">Settings <span class="dot hidden" id="nav-settings-dot"></span></button>
+    </nav>
+    <div class="sidebar-foot" id="project-root"></div>
+  </aside>
+
+  <main>
+    <!-- Generate -->
+    <section class="view active" id="view-generate">
+      <header class="view-head">
+        <div>
+          <h1>Generate</h1>
+          <p class="sub">Pick a narration, tune the cut, and render a new video. Every run is saved separately in Outputs.</p>
+        </div>
+      </header>
+      <div class="gen-grid">
+        <div class="panel">
+          <div class="field">
+            <label for="gen-narration">Narration</label>
+            <div class="row">
+              <select id="gen-narration"></select>
+              <button class="btn ghost" id="gen-edit">Edit</button>
+            </div>
+          </div>
+          <pre class="narration-preview" id="gen-preview"></pre>
+          <div class="availability" id="gen-availability"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Cut</h2>
+          <div class="field">
+            <label for="opt-pause">Pauses at punctuation <output id="opt-pause-out"></output></label>
+            <input type="range" id="opt-pause" min="0" max="2" step="0.1" value="1">
+            <small>0 cuts straight from word to word.</small>
+          </div>
+          <div class="field">
+            <label for="opt-variety">Jump between videos <output id="opt-variety-out"></output></label>
+            <input type="range" id="opt-variety" min="0" max="1" step="0.05" value="0.4">
+          </div>
+          <div class="field">
+            <label for="opt-seed">Take selection seed</label>
+            <div class="row">
+              <input type="number" id="opt-seed" min="0" value="0">
+              <button class="btn ghost" id="opt-seed-shuffle" title="Random seed">Shuffle</button>
+            </div>
+            <small>Change it to get a different mix of clips for the same text.</small>
+          </div>
+          <label class="check"><input type="checkbox" id="opt-sounds" checked> Build words nobody says from pieces of other words</label>
+
+          <h2>Accuracy</h2>
+          <div class="field">
+            <label for="opt-check">Listen to each cut before using it</label>
+            <select id="opt-check">
+              <option value="small.en">small.en: fast, recommended</option>
+              <option value="base.en">base.en: fastest</option>
+              <option value="large-v3-turbo">large-v3-turbo: slow, strictest</option>
+              <option value="off">Off: don't check</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="opt-max-checks">Takes to try per word</label>
+            <input type="number" id="opt-max-checks" min="1" max="200" value="40">
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Look</h2>
+          <label class="check"><input type="checkbox" id="opt-captions" checked> Captions with the spoken word highlighted</label>
+          <div class="field">
+            <label for="opt-black">Black at start and end (seconds)</label>
+            <input type="number" id="opt-black" min="0" max="10" step="0.5" value="2">
+          </div>
+          <div class="field">
+            <label for="opt-fade">Fade from and to black (ms)</label>
+            <input type="number" id="opt-fade" min="0" max="5000" step="100" value="600">
+          </div>
+          <div class="field">
+            <label for="opt-fps">Frame rate</label>
+            <select id="opt-fps">
+              <option value="30">30 fps</option>
+              <option value="25">25 fps</option>
+              <option value="60">60 fps</option>
+            </select>
+          </div>
+          <button class="btn primary big" id="gen-run">Generate video</button>
+          <p class="hint" id="gen-hint"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Narrations -->
+    <section class="view" id="view-narrations">
+      <header class="view-head">
+        <div>
+          <h1>Narrations</h1>
+          <p class="sub">What the video should say. Punctuation adds pauses; a blank line adds a longer one.</p>
+        </div>
+        <button class="btn primary" id="nar-new">New narration</button>
+      </header>
+      <div class="nar-grid">
+        <ul class="list" id="nar-list"></ul>
+        <div class="panel editor">
+          <div class="row">
+            <input type="text" id="nar-name" placeholder="Name" aria-label="Narration name">
+            <span class="unsaved hidden" id="nar-unsaved">Unsaved</span>
+          </div>
+          <textarea id="nar-text" spellcheck="true" placeholder="Type the narration here…"></textarea>
+          <div class="row end">
+            <button class="btn danger ghost" id="nar-delete">Delete</button>
+            <span class="grow"></span>
+            <button class="btn" id="nar-save">Save <kbd>⌘S</kbd></button>
+            <button class="btn primary" id="nar-generate">Generate with this</button>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Words in your videos</h2>
+          <div class="availability" id="nar-availability"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Inputs -->
+    <section class="view" id="view-inputs">
+      <header class="view-head">
+        <div>
+          <h1>Input videos</h1>
+          <p class="sub" id="inputs-summary"></p>
+        </div>
+        <div class="row">
+          <input type="search" id="inputs-filter" placeholder="Filter" aria-label="Filter videos">
+          <button class="btn ghost" id="inputs-reveal">Show folder</button>
+          <button class="btn" id="inputs-import">Import videos…</button>
+          <button class="btn primary" id="inputs-index">Transcribe new</button>
+        </div>
+      </header>
+      <div class="drop-hint">Drop video files anywhere in this window to add them.</div>
+      <div class="card-grid" id="inputs-grid"></div>
+    </section>
+
+    <!-- Outputs -->
+    <section class="view" id="view-outputs">
+      <header class="view-head">
+        <div>
+          <h1>Outputs</h1>
+          <p class="sub">Each generation is its own run folder with the video, its plan and the narration used.</p>
+        </div>
+        <button class="btn ghost" id="outputs-reveal">Show folder</button>
+      </header>
+      <div class="out-grid">
+        <ul class="list" id="runs-list"></ul>
+        <div class="panel run-detail" id="run-detail">
+          <div class="empty">Generate a video to see it here.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section class="view" id="view-settings">
+      <header class="view-head">
+        <div>
+          <h1>Settings</h1>
+          <p class="sub">Tools and one-time setup.</p>
+        </div>
+      </header>
+      <div class="settings">
+        <div class="panel">
+          <h2>Command-line engine</h2>
+          <p id="cli-status"></p>
+          <button class="btn" id="cli-build">Build engine</button>
+        </div>
+        <div class="panel">
+          <h2>Timing calibration</h2>
+          <p id="cal-status"></p>
+          <p class="hint">Measures whether Whisper's word timestamps run early or late on your videos. Run it again after adding many new videos.</p>
+          <button class="btn" id="cal-run">Calibrate</button>
+        </div>
+        <div class="panel">
+          <h2>Folders</h2>
+          <div class="folder-links">
+            <button class="btn ghost" data-folder=".">Project</button>
+            <button class="btn ghost" data-folder="input">Input videos</button>
+            <button class="btn ghost" data-folder="narrations">Narrations</button>
+            <button class="btn ghost" data-folder="output">Outputs</button>
+            <button class="btn ghost" data-folder="cache">Cache</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Job bar -->
+  <footer class="jobbar hidden" id="jobbar">
+    <div class="job-main">
+      <div class="job-text">
+        <strong id="job-title"></strong>
+        <span id="job-phase"></span>
+      </div>
+      <div class="progress"><div class="bar" id="job-bar"></div></div>
+      <button class="btn ghost" id="job-log-toggle">Log</button>
+      <button class="btn danger" id="job-cancel">Cancel</button>
+      <button class="btn ghost hidden" id="job-dismiss">Close</button>
+    </div>
+    <pre class="job-log hidden" id="job-log"></pre>
+  </footer>
+
+  <div class="drop-overlay hidden" id="drop-overlay"><div>Drop videos to add them to the input folder</div></div>
+  <div class="modal hidden" id="modal"><div class="modal-box" role="dialog" aria-modal="true"></div></div>
+  <div class="toasts" id="toasts"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
