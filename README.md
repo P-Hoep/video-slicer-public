@@ -32,9 +32,32 @@ There's a command-line engine and a desktop app (Tauri) that drives it.
    carry PCM audio until the final encode, so sound and picture stay in sync over
    hundreds of cuts.
 
-## Requirements
+## Download
 
-- macOS on Apple Silicon. Whisper is built with Metal, and captions default to
+Prebuilt macOS builds are on the
+[Releases](https://github.com/P-Hoep/video-slicer/releases) page:
+
+| file | what it is |
+|---|---|
+| `Video-Slicer-<version>-macos-arm64.dmg` | desktop app for Apple Silicon |
+| `Video-Slicer-<version>-macos-x86_64.dmg` | desktop app for Intel Macs |
+| `video-slicer-<version>-macos-<arch>.tar.gz` | command-line engine only |
+
+The app has the engine built in. You only need ffmpeg (`brew install ffmpeg`).
+It keeps its videos, narrations, transcripts and renders in
+`~/Documents/Video Slicer` (set `VIDEO_SLICER_ROOT` to use another folder).
+
+The builds are not signed with an Apple Developer ID, so macOS blocks them on
+first launch. Open the app once, then go to **System Settings → Privacy &
+Security** and click **Open Anyway**. You can also clear the quarantine flag:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Video Slicer.app"
+```
+
+## Requirements (building from source)
+
+- macOS 13 or later. Apple Silicon is recommended: Whisper is built with Metal, and captions default to
   the system Arial Bold font (use `--font` to pick another `.ttf`/`.otf`).
 - Rust (cargo), ffmpeg/ffprobe, cmake (to build whisper.cpp), curl.
 
@@ -57,11 +80,11 @@ mkdir input                  # put your source videos here
 vs index                     # transcribe (cached)
 vs vocab                     # which words are available, by frequency
 vs calibrate                 # optional: measure a timing correction for these videos
+echo "your narration here" > narration.txt
 vs build -n narration.txt    # plan + render -> output/<date>_<time>_narration/video.mp4
 ```
 
-`narration.txt` is a small example. Narrations work best when they use words that
-`vs vocab` lists.
+Narrations work best when they use words that `vs vocab` lists.
 
 ## Desktop app
 
@@ -76,9 +99,19 @@ cd app && cargo build --release
 ./target/release/video-slicer-app     # run from app/
 ```
 
-The app works on the project folder it was built in (set `VIDEO_SLICER_ROOT` to
-use another) and calls the engine at `target/release/video-slicer`. Narrations are
-kept in `narrations/`.
+Built from source, the app works on the project folder it was built in (set
+`VIDEO_SLICER_ROOT` to use another) and calls the engine at
+`target/release/video-slicer`. Narrations are kept in `narrations/`.
+
+### Packaging
+
+`scripts/build-macos.sh` builds the release files into `dist/`. That means the
+`.app` and `.dmg` with the engine bundled inside, and a CLI archive. It needs the
+Tauri CLI (`cargo install tauri-cli --version "^2"`). To cross-build for Intel,
+set `TARGET=x86_64-apple-darwin`.
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`. It builds Apple Silicon
+and Intel versions and attaches them to a draft GitHub release.
 
 ## Commands
 
@@ -141,3 +174,7 @@ See `--help` on each command for the full list.
 | `--model large-v3-turbo` | Whisper model name (e.g. `medium.en`) or a path to a ggml `.bin` |
 | `--check-model small.en` | smaller, much faster model for isolated listening (turbo takes ~1.5 s per check on an M2) |
 | `--language en` | spoken language of the source videos |
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

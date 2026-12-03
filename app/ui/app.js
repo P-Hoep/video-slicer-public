@@ -205,13 +205,18 @@ async function refreshProject() {
   state.project = await call("project");
   const p = state.project;
   $("#project-root").textContent = p.root;
-  $("#cli-status").textContent = !p.cli_built
+  $("#cli-status").textContent = !p.ffmpeg_found
+    ? "ffmpeg wasn't found. Install it (brew install ffmpeg) and restart the app."
+    : p.bundled
+    ? "The engine is bundled with the app."
+    : !p.cli_built
     ? "The engine isn't built yet. Build it once before generating."
     : p.cli_outdated
       ? "The engine's source changed since it was built. Rebuild to pick up the changes."
       : "The engine is built and up to date.";
   $("#cli-build").textContent = p.cli_built ? "Rebuild engine" : "Build engine";
-  $("#nav-settings-dot").classList.toggle("hidden", p.cli_built && !p.cli_outdated);
+  $("#cli-build").classList.toggle("hidden", p.bundled);
+  $("#nav-settings-dot").classList.toggle("hidden", p.ffmpeg_found && p.cli_built && !p.cli_outdated);
   const cal = p.calibration;
   $("#cal-status").textContent = cal
     ? `Timestamps are shifted by ${Math.round(cal.offset * 1000)} ms (${Math.round(cal.pass_rate * 100)}% of test words heard cleanly).`
@@ -730,6 +735,7 @@ $("#job-log-toggle").onclick = () => $("#job-log").classList.toggle("hidden");
   await refreshNarrations();
   refreshInputs();
   refreshRuns();
+  if (!state.project.ffmpeg_found) toast("ffmpeg wasn't found. Install it with Homebrew: brew install ffmpeg", "bad");
   if (!state.project.cli_built) {
     toast("Build the engine once in Settings before generating.", "bad");
   } else if (await loadVocab()) {

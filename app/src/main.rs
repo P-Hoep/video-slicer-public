@@ -25,13 +25,18 @@ struct Job {
 
 struct AppState {
     root: PathBuf,
+    /// The engine binary: bundled next to the app executable in a release build,
+    /// or `target/release/video-slicer` in the project when run from source.
+    cli: PathBuf,
+    /// Running from a packaged `.app` (the engine ships inside it; no cargo build).
+    bundled: bool,
     job: Mutex<Option<Job>>,
     vocab: Mutex<Option<HashMap<String, u32>>>,
 }
 
 impl AppState {
     fn cli(&self) -> PathBuf {
-        self.root.join("target/release/video-slicer")
+        self.cli.clone()
     }
 
     /// Resolve a path the UI sent and refuse anything outside the project.
@@ -62,6 +67,8 @@ fn modified_secs(p: &Path) -> u64 {
 #[derive(Serialize)]
 struct ProjectInfo {
     root: PathBuf,
+    bundled: bool,
+    ffmpeg_found: bool,
     cli_built: bool,
     cli_outdated: bool,
     job: Option<String>,
@@ -73,6 +80,9 @@ fn project(state: State<AppState>) -> ProjectInfo {
     let cli = state.cli();
     // The CLI is outdated when any of its sources is newer than the binary.
     let built_at = modified_secs(&cli);
+    let ffmpeg_found = ["ffmpeg", "ffprobe"].iter().all(|b| {
+        Command::new(b).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    });
     let newest_src = std::fs::read_dir(state.root.join("src"))
         .map(|rd| rd.filter_map(|e| e.ok()).map(|e| modified_secs(&e.path())).max().unwrap_or(0))
         .unwrap_or(0);
@@ -86,8 +96,10 @@ fn project(state: State<AppState>) -> ProjectInfo {
         .and_then(|p| serde_json::from_slice(&std::fs::read(p).ok()?).ok());
     ProjectInfo {
         root: state.root.clone(),
+        bundled: state.bundled,
+        ffmpeg_found,
         cli_built: cli.is_file(),
-        cli_outdated: cli.is_file() && newest_src > built_at,
+        cli_outdated: !state.bundled && cli.is_file() && newest_src > built_at,
         job: state.job.lock().unwrap().as_ref().map(|j| j.kind.clone()),
         calibration,
     }
@@ -426,6 +438,9 @@ fn start_job(app: AppHandle, state: State<AppState>, kind: String, args: Vec<Str
         return Err(format!("\"{}\" is still running", j.kind));
     }
     let mut cmd = if kind == "compile" {
+        if state.bundled {
+            return Err("the engine is bundled with the app and can't be rebuilt from here".into());
+        }
         let mut c = Command::new("cargo");
         c.args(["build", "--release"]);
         c
@@ -511,18 +526,74 @@ fn migrate_narration(root: &Path) {
     }
 }
 
+/// Apps started from Finder get a minimal PATH, which misses Homebrew's ffmpeg.
+fn extend_path() {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&current).collect();
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let extra = PathBuf::from(extra);
+        if extra.is_dir() && !dirs.contains(&extra) {
+            dirs.push(extra);
+        }
+    }
+    if let Ok(path) = std::env::join_paths(dirs) {
+        std::env::set_var("PATH", path);
+    }
+}
+
+/// The engine shipped inside the `.app` (`Contents/MacOS/video-slicer`), if this
+/// is a packaged build.
+fn bundled_cli() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    if !dir.ends_with("Contents/MacOS") {
+        return None;
+    }
+    Some(dir.join("video-slicer")).filter(|p| p.is_file())
+}
+
 fn main() {
-    // The project is the folder holding the CLI crate: VIDEO_SLICER_ROOT, or the
-    // parent of this app's crate.
-    let root = std::env::var_os("VIDEO_SLICER_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+    extend_path();
+    let bundled = bundled_cli();
+    let (root, cli) = match &bundled {
+        // Packaged app: the project lives in ~/Documents/Video Slicer unless
+        // VIDEO_SLICER_ROOT says otherwise.
+        Some(cli) => {
+            let root = std::env::var_os("VIDEO_SLICER_ROOT").map(PathBuf::from).unwrap_or_else(|| {
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+                home.join("Documents").join("Video Slicer")
+            });
+            let _ = std::fs::create_dir_all(&root);
+            for sub in ["input", "output", "cache", "models", "narrations"] {
+                let _ = std::fs::create_dir_all(root.join(sub));
+            }
+            (root, cli.clone())
+        }
+        // From source: the project is the folder holding the CLI crate
+        // (VIDEO_SLICER_ROOT, or the parent of this app's crate).
+        None => {
+            let root = std::env::var_os("VIDEO_SLICER_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+            let _ = std::fs::create_dir_all(root.join("input"));
+            let cli = root.join("target/release/video-slicer");
+            (root, cli)
+        }
+    };
     let root = root.canonicalize().expect("project folder not found");
-    migrate_narration(&root);
+    if bundled.is_none() {
+        migrate_narration(&root);
+    }
+    let asset_root = root.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { root, job: Mutex::new(None), vocab: Mutex::new(None) })
+        .setup(move |app| {
+            // Let the webview play videos from the project folder, and nothing else.
+            app.asset_protocol_scope().allow_directory(&asset_root, true)?;
+            Ok(())
+        })
+        .manage(AppState { root, cli, bundled: bundled.is_some(), job: Mutex::new(None), vocab: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
             project,
             list_inputs,

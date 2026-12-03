@@ -13,3 +13,7 @@ rustc-ice-*.txt
 /cache/
 /models/
 /narrations/
+
+# Engine copied into the app bundle at release time
+/app/binaries/
+/dist/
